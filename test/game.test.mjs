@@ -16,10 +16,12 @@ test('plays are worded to read at a glance', () => {
   for (const [cards, words] of cases) assert.equal(say(cards), words);
 });
 
-test('the glasses message leads with the move', () => {
-  assert.deepEqual(message([{ cards: [7, 7, 7, 4], win: 0.724 }, { cards: [5, 5], win: 0.68 }]),
-    { title: 'PLAY 7 7 7 + 4', body: 'Win 72% · or 5 5 (68%)' });
-  assert.deepEqual(message([{ cards: [], win: 0.4 }]), { title: 'PASS', body: 'Win 40%' });
+test('the glasses message leads with the move, then what it beats', () => {
+  const ranked = [{ cards: [7, 7], win: 0.724 }, { cards: [9, 9], win: 0.68 }];
+  assert.deepEqual(message(ranked, [5, 5]), { title: 'PLAY 7 7', body: 'Beats 5 5 · win 72% · or 9 9 (68%)' });
+  assert.deepEqual(message(ranked, [5, 5], true), { title: 'PLAY 7 7', body: 'Check phone · Beats 5 5 · win 72%' });
+  assert.deepEqual(message([{ cards: [], win: 0.4 }], [17]), { title: 'PASS', body: 'On 2 · win 40%' });
+  assert.deepEqual(message([{ cards: [3], win: 0.4 }]), { title: 'PLAY 3', body: 'You lead · win 40%' });
 });
 
 test('four of a kind with one extra card is not a play', () => {

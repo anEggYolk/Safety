@@ -9,6 +9,7 @@ import hashlib
 import html
 import json
 import os
+import queue
 import re
 import secrets
 import socket
@@ -30,6 +31,7 @@ SETTINGS = HERE / ".landlord.json"
 PORT = 8765
 NTFY = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")  # carries alerts to the phone
 MAX_PICTURE = 40 * 1024 * 1024
+READING = 25  # seconds to wait for the cards in a photo before the phone reads it itself
 
 # Only these are ever served, so the pictures and settings stay private.
 PUBLIC = re.compile(r"(index\.html|style\.css|models\.json|manifest\.webmanifest|(js|fonts|icons|models|vendor/ort)/[\w.-]+)")
@@ -191,35 +193,93 @@ LINK_PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="
 <body class="link-page"><main><h1>Scan this with your phone</h1>{qr}
 <ol><li>Put your phone on the same Wi-Fi as this computer.</li>
 <li>Point its camera at the code and open the link.</li>
-<li>On the phone, tap <b>Link my glasses</b>, then <b>Scan my hand</b>.</li></ol>
-<p>Keep landlord.py running while you play. Photos are saved in<br><b>{folder}</b></p>
+<li>On the phone, tap <b>Link my glasses</b>, then <b>Take a photo of my hand</b>.</li></ol>
+<p id="reader" role="status">Getting ready to read your photos.</p>
+<p>Keep this page and landlord.py open while you play. Photos are saved in<br><b>{folder}</b></p>
 <p class="fine">Can’t open it? School and work Wi-Fi often stops devices reaching each other. Turn on your phone’s hotspot,
-connect this computer to it, and run landlord.py again.<br>The link is {url}</p></main></body></html>"""
+connect this computer to it, and run landlord.py again.<br>The link is {url}</p></main>
+<script type="module" src="js/reader.js"></script></body></html>"""
 
 
 # ---- Serving the phone --------------------------------------------------------------
+
+class Reader:
+    """Hands photos to the page open on this computer, which finds the cards in them."""
+
+    def __init__(self):
+        self.photos = queue.Queue()
+        self.answers = {}  # picture name -> queue for its one answer
+        self.last_seen = float("-inf")
+
+    def ask(self, name, body):
+        """The cards in a photo as the page reports them, or None if it isn't open or fails."""
+        if time.monotonic() - self.last_seen > READING:
+            return None
+        answer = self.answers[name] = queue.Queue(1)
+        self.photos.put((name, body))
+        try:
+            return answer.get(timeout=READING)
+        except queue.Empty:
+            return None
+        finally:
+            del self.answers[name]
+
+    def next_photo(self):
+        self.last_seen = time.monotonic()
+        try:
+            while True:
+                name, body = self.photos.get(timeout=4)  # short, in case the page was just reloaded
+                if name in self.answers:  # otherwise the phone has given up on it
+                    return name, body
+        except queue.Empty:
+            return None
+        finally:
+            self.last_seen = time.monotonic()
+
+    def answer(self, name, corners):
+        waiting = self.answers.get(name)
+        if waiting and waiting.empty():
+            waiting.put(corners)
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
 
-    def reply(self, status, body, kind="text/plain; charset=utf-8", cache="no-cache"):
+    def reply(self, status, body, kind="text/plain; charset=utf-8", cache="no-cache", **headers):
         body = body if isinstance(body, bytes) else body.encode()
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        # These let the page on this computer use every processor core.
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def from_this_computer(self):
+        """True for this computer's own page. The Host check stops other websites posing as it."""
+        host = self.headers.get("Host", "").rpartition(":")[0]
+        return self.client_address[0] == "127.0.0.1" and host in ("127.0.0.1", "localhost")
+
     def do_GET(self):
         path = urlsplit(self.path).path.lstrip("/") or "index.html"
-        if path == "link":
+        if path in ("link", "photo") and not self.from_this_computer():
             # The code grants access, so only this computer may see it.
-            if self.client_address[0] != "127.0.0.1":
-                return self.reply(403, "Open this on the computer running landlord.py.")
+            return self.reply(403, "Open this on the computer running landlord.py.")
+        if path == "photo":
+            if self.headers.get("X-Reader") != "1":  # other websites can't send this
+                return self.reply(403, "Not allowed")
+            photo = self.server.reader.next_photo()
+            if not photo:
+                return self.reply(204, "")
+            return self.reply(200, photo[1], "application/octet-stream", "no-store", X_Photo=photo[0])
+        if path == "link":
             url = self.server.phone_url
             page = LINK_PAGE.format(qr=qr_svg(qr_code(url)), folder=html.escape(str(PICTURES)), url=html.escape(url))
             return self.reply(200, page, TYPES[".html"])
@@ -236,6 +296,8 @@ class Handler(BaseHTTPRequestHandler):
         address = urlsplit(self.path)
         length = self.headers.get("Content-Length", "")
         self.close_connection = True  # a refused upload may still be arriving
+        if address.path == "/cards" and self.from_this_computer() and self.headers.get("X-Reader") == "1":
+            return self.take_cards(length, parse_qs(address.query))
         if not secrets.compare_digest(self.headers.get("X-Key", "").encode(), self.server.settings["key"].encode()):
             return self.reply(403, "Scan the QR code again.")
         if not length.isdigit() or int(length) > MAX_PICTURE:
@@ -244,23 +306,34 @@ class Handler(BaseHTTPRequestHandler):
         action = {"/picture": self.save_picture, "/alert": self.send_alert, "/address": self.alert_address}.get(address.path)
         if not action:
             return self.reply(404, "Not found")
-        action(body, parse_qs(address.query))
+        action(body)
 
-    def save_picture(self, body, query):
+    def take_cards(self, length, query):
+        """The page on this computer has read a photo."""
+        if not length.isdigit() or int(length) > 1024 * 1024:
+            return self.reply(413, "Too big")
+        try:
+            corners = json.loads(self.rfile.read(int(length)))
+        except ValueError:
+            return self.reply(400, "Bad answer")
+        self.server.reader.answer(query.get("name", [""])[0], corners)
+        self.reply(200, "{}", TYPES[".json"])
+
+    def save_picture(self, body):
         suffix = picture_type(body)
         if not suffix:
             return self.reply(415, "That file is not a picture.")
-        purpose = "table" if query.get("for") == ["table"] else "hand"
         PICTURES.mkdir(exist_ok=True)
-        name = f"{time.strftime('%Y-%m-%d_%H-%M-%S')}_{purpose}_{secrets.token_hex(2)}{suffix}"
+        name = f"{time.strftime('%Y-%m-%d_%H-%M-%S')}_{secrets.token_hex(2)}{suffix}"
         (PICTURES / name).write_bytes(body)
         print(f"Saved pictures/{name}")
-        self.reply(200, json.dumps({"saved": name}), TYPES[".json"])
+        corners = self.server.reader.ask(name, body)
+        self.reply(200, json.dumps({"saved": name, "corners": corners}), TYPES[".json"])
 
-    def alert_address(self, body, query):
+    def alert_address(self, body):
         self.reply(200, json.dumps({"server": urlsplit(NTFY).netloc, "topic": self.server.settings["topic"]}), TYPES[".json"])
 
-    def send_alert(self, body, query):
+    def send_alert(self, body):
         try:
             message = json.loads(body)
             title, text = str(message["title"])[:100], str(message["body"])[:200]
@@ -297,6 +370,7 @@ def main():
     server = open_server()
     server.daemon_threads = True
     server.settings = load_settings()
+    server.reader = Reader()
     port = server.server_address[1]
     server.phone_url = f"http://{wifi_address()}:{port}/?k={server.settings['key']}"
 

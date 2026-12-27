@@ -9,8 +9,11 @@ async function post(path, body, headers = {}) {
   return response.json();
 }
 
-/** Copies a photo to the pictures folder on the computer. */
-export const savePicture = (file, purpose) => post(`picture?for=${purpose}`, file);
+/**
+ * Copies a photo to the pictures folder on the computer. Returns the corners of the
+ * cards in it, or null if the computer's page isn't open to read it.
+ */
+export const readPicture = (file) => post('picture', file).then(({ corners }) => corners);
 
 /** Asks the computer to send a notification to this phone. */
 export const sendAlert = (message) => post('alert', JSON.stringify(message), { 'Content-Type': 'application/json' });

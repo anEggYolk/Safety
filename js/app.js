@@ -1,5 +1,6 @@
 import { RANKS, copiesOf, count, describe, label, sorted, subtract } from './rules.js';
 import { SEATS, derive, handSize, problemWith, problemWithHand } from './game.js';
+import { readHand, readOpening, readTurn } from './turn.js';
 import { Tally } from './vision.js';
 import { centreSquare, openCamera, wholePicture } from './camera.js';
 import * as computer from './computer.js';
@@ -7,15 +8,26 @@ import * as glasses from './glasses.js';
 
 const app = document.getElementById('app');
 const SAVE_KEY = 'landlord-coach';
-const FRESH = { screen: 'setup', role: 'landlord', hand: [], history: [], seen: [] };
+const FRESH = {
+  screen: 'setup',
+  role: 'landlord',
+  hand: [], // as dealt
+  history: [], // every play so far
+  games: null, // other ways the plays may have gone, from the photos
+  codes: [], // the exact cards the camera last saw me holding
+  known: [], // the exact cards it has seen on the table
+  unsure: false, // the last photo needs a check
+  past: [], // earlier versions, for undo
+};
 
-// What survives a reload: the screen, my seat, my hand, the plays, and which
-// exact cards the camera has already accounted for.
+// This much survives a reload.
 let state = restore() ?? { ...FRESH };
 // What doesn't: cards being entered, the engine's answer, the live scan.
 let tray = [];
 let trayCodes = [];
+let opening = []; // what lay on the table in the photo of my hand
 let choosing = false; // entering my own play by hand instead of taking a suggestion
+let guesses = []; // when fixing a round: what the photo said, to start from
 let advice = { key: null, ranked: null, error: null };
 let scan = null;
 let note = '';
@@ -90,13 +102,9 @@ const cardRow = (cards) => `<span class="row" aria-label="${escape(describe(card
 const loadBar = (name, what) => `<label class="loading">${what}
   <progress max="1" value="${progress[name] ?? 0}" data-progress="${name}"></progress></label>`;
 
-/** Starts the live camera, or takes one photo where there is none. */
-const scanButton = (purpose, text, style) => (liveCamera
-  ? `<button class="${style}" data-act="scan-${purpose}">${text}</button>`
-  : photoButton(purpose, text, style, 'capture="environment"'));
-
-const photoButton = (purpose, text, style, extra = '') =>
-  `<label class="${style} file">${text}<input type="file" accept="image/*" ${extra} data-purpose="${purpose}"></label>`;
+// Any photo is taken on my turn. This opens the phone's own camera app.
+const photoButton = (text, style, purpose = 'turn') =>
+  `<label class="${style} file">${text}<input type="file" accept="image/*" capture="environment" data-purpose="${purpose}"></label>`;
 
 /** Cards picked so far, plus one key per rank. `limit(rank)` is how many could still exist. */
 function keypad(limit) {
@@ -160,9 +168,11 @@ function setupScreen() {
         <b>${name}</b><span>${detail}</span></label>`).join('')}
     </fieldset>
     <div class="actions">
-      ${scanButton('hand', 'Scan my hand', 'primary')}
+      ${photoButton('Take a photo of my hand', 'primary')}
+      ${liveCamera ? '<button class="quiet" data-act="scan-hand">Use live camera</button>' : ''}
       <button class="quiet" data-act="type-hand">Type it in</button>
     </div>
+    <p class="hint">Take it when it’s your first turn, with any cards already played in the picture too.</p>
     ${glassesPanel()}
     <p class="fine">Play with people who know you’re using this. Against anyone who doesn’t, it’s cheating.</p>`;
 }
@@ -170,12 +180,12 @@ function setupScreen() {
 function handScreen() {
   const need = handSize(state.role);
   const problem = problemWithHand(state.role, tray);
-  const jokers = tray.some((c) => c >= 20) || tray.length >= need ? '' : '<p class="tip">The camera can’t read jokers. If you hold one, tap it below.</p>';
+  const jokers = `<p class="tip">${tray.length >= need ? 'Check these against your hand. ' : ''}The camera can’t read jokers, and may show one as a J. If you hold one, ${tray.length >= need ? 'tap the extra card to take it out, then add the joker' : 'tap it below'}.</p>`;
   return `<header class="bar"><button class="quiet" data-act="home">Back</button><h1>Your hand</h1><output>${tray.length} of ${need}</output></header>
-    ${jokers}${keypad((rank) => (tray.length >= need ? count(tray).get(rank) ?? 0 : copiesOf(rank)))}
+    ${note ? `<p class="problem" role="alert">${escape(note)}</p>` : ''}${jokers}${keypad((rank) => (tray.length >= need ? count(tray).get(rank) ?? 0 : copiesOf(rank)))}
     <div class="actions sticky">
       <button class="primary" data-act="start" ${problem ? 'disabled' : ''}>${problem ?? 'Start playing'}</button>
-      ${scanButton('hand', 'Scan again', 'quiet')}
+      ${photoButton('Take another photo', 'quiet')}
     </div>`;
 }
 
@@ -184,15 +194,40 @@ function seatStrip(view) {
     <span>${nameOf(seat)}</span><b>${view.left[seat]}</b></li>`).join('')}</ol>`;
 }
 
-function lastPlayLine(view) {
-  if (!view.history.length) return '';
-  const seat = SEATS[(view.history.length - 1) % 3];
-  const beat = view.toBeat.length
-    ? `<p class="beat">To beat ${cardRow(view.toBeat)}</p>`
-    : '<p class="beat">Everyone passed, so any play is allowed.</p>';
-  const passed = view.history.at(-1).length ? '' : `<p class="hint">${nameOf(seat)} passed.</p>`;
-  return passed + beat;
+const toBeatLine = (view) => (view.toBeat.length
+  ? `<p class="beat">To beat ${cardRow(view.toBeat)}</p>`
+  : `<p class="beat">${view.history.length ? 'Everyone passed, so any play is allowed.' : 'You lead, so any play is allowed.'}</p>`);
+
+/** What happened since my last turn, with ways to put it right. */
+function roundLine(view) {
+  const from = Math.max(0, view.history.length - (state.history.length >= 3 ? 3 : 2));
+  const plays = view.history.slice(from).map((cards, i) =>
+    `<li><span>${nameOf(SEATS[(from + i) % 3])}</span>${cards.length ? cardRow(cards) : '<em>Passed</em>'}</li>`).join('');
+  return `<section class="round ${state.unsure ? 'unsure' : ''}">
+    ${state.unsure ? '<p class="problem" role="alert">Not sure about this one. Check it before you play.</p>' : ''}
+    ${note ? `<p class="problem" role="alert">${escape(note)}</p>` : ''}
+    <ol>${plays}</ol>
+    ${view.unseen.some((c) => c >= 20) ? '<p class="hint">If someone played a joker, tap Fix. The camera can’t see those.</p>' : ''}
+    <div class="actions">${swapped() ? `<button class="quiet" data-act="swap">${swapText(view)}</button>` : ''}
+      <button class="quiet" data-act="fix">Fix</button>${state.past.length ? photoButton('Retake', 'quiet', 'retake') : ''}</div></section>`;
 }
+
+/** The last round with its one play credited to the other player, if the rules allow it. */
+function swapped() {
+  const [a, b] = state.history.slice(-2);
+  if (state.history.length < 2 || SEATS[state.history.length % 3] !== state.role || Boolean(a.length) === Boolean(b.length)) return null;
+  let history = state.history.slice(0, -2);
+  for (const cards of [b, a]) {
+    const view = derive({ ...state, history });
+    if (problemWith(view, cards) || cards.length === view.left[view.turn]) return null;
+    history = [...history, cards];
+  }
+  return history;
+}
+const swapText = (view) => {
+  const n = view.history.length;
+  return `It was ${nameOf(SEATS[(view.history.at(-1).length ? n - 2 : n - 1) % 3]).toLowerCase()}`;
+};
 
 function adviceBlock() {
   if (advice.error) {
@@ -200,7 +235,7 @@ function adviceBlock() {
   }
   if (!advice.ranked) return loadBar(state.role, 'Working out the best move');
   const [best, ...rest] = advice.ranked;
-  const sent = glasses.message(advice.ranked);
+  const sent = alertText();
   const status = glasses.status();
   const caption = { on: { sending: 'Sending to your phone', sent: 'Sent to your phone for your glasses', failed: 'Couldn’t send this to your phone' }[delivery] ?? '' }[status]
     ?? 'What your glasses would show. Alerts are off.';
@@ -209,7 +244,6 @@ function adviceBlock() {
       ${best.cards.length ? cardRow(best.cards) : ''}
       <p class="odds"><b>${percent(best.win)}</b> estimated chance to win</p>
     </section>
-    <button class="primary" data-act="take" data-index="0">${best.cards.length ? 'I played this' : 'I passed'}</button>
     ${rest.length ? `<h2>Or</h2><div class="others">${rest.slice(0, 3).map((m, i) =>
       `<button data-act="take" data-index="${i + 1}"><span>${escape(describe(m.cards))}</span><b>${percent(m.win)}</b></button>`).join('')}
       <button data-act="choose"><span>I played something else</span></button></div>` : ''}
@@ -221,7 +255,7 @@ function adviceBlock() {
 function playScreen() {
   const view = derive(state);
   const head = `<header class="bar"><button class="quiet" data-act="new-game">New game</button>
-    <button class="quiet" data-act="undo" ${state.history.length ? '' : 'disabled'}>Undo</button></header>${seatStrip(view)}`;
+    <button class="quiet" data-act="undo" ${state.past.length ? '' : 'disabled'}>Undo</button></header>${seatStrip(view)}`;
   if (view.winner) {
     const won = view.winner === state.role || (view.winner !== 'landlord' && state.role !== 'landlord');
     return `${head}<section class="best"><p class="call">${won ? 'You won' : 'You lost'}</p>
@@ -229,34 +263,34 @@ function playScreen() {
       <button class="primary" data-act="new-game">New game</button>`;
   }
   const mine = view.turn === view.role;
-  if (mine && !choosing) return `${head}<h1>Your turn</h1>${lastPlayLine(view)}${adviceBlock()}`;
+  if (mine && !choosing) {
+    return `${head}<h1>Your turn</h1>${toBeatLine(view)}${adviceBlock()}${view.history.length ? roundLine(view) : ''}
+      <div class="actions sticky">${photoButton('Photo on my next turn', 'primary')}
+        <button class="quiet" data-act="take" data-index="0" ${advice.ranked ? '' : 'disabled'}>Enter plays by hand</button></div>`;
+  }
 
   const available = count(mine ? view.mine : view.unseen);
   const canPass = view.toBeat.length > 0;
-  return `${head}<h1>${mine ? 'What did you play?' : `${nameOf(view.turn)}: what did they play?`}</h1>${lastPlayLine(view)}
+  return `${head}<h1>${mine ? 'What did you play?' : `${nameOf(view.turn)}: what did they play?`}</h1>${view.history.length ? toBeatLine(view) : ''}
     ${note ? `<p class="problem" role="alert">${escape(note)}</p>` : ''}
     ${keypad((rank) => available.get(rank) ?? 0)}
     <div class="actions sticky">
       ${tray.length || !canPass
         ? `<button class="primary" data-act="enter" ${tray.length ? '' : 'disabled'}>${tray.length ? `Played ${escape(describe(tray))}` : 'Pick the cards'}</button>`
         : '<button class="primary" data-act="pass">Passed</button>'}
-      ${mine ? '<button class="quiet" data-act="unchoose">Back</button>' : scanButton('table', 'Scan', 'quiet')}
+      ${mine ? '<button class="quiet" data-act="unchoose">Back</button>' : photoButton('Photo on my turn', 'quiet')}
     </div>`;
 }
 
 function scanScreen() {
-  const hand = scan.purpose === 'hand';
-  const hint = hand ? 'Fan the cards so every corner shows, and fill the picture.' : 'Show the cards they just put down. Ones already played are ignored.';
-  return `<header class="bar"><button class="quiet" data-act="scan-cancel">Cancel</button><h1>${hand ? 'Scan your hand' : 'Scan their play'}</h1></header>
+  return `<header class="bar"><button class="quiet" data-act="scan-cancel">Cancel</button><h1>${scan.live ? 'Scan your hand' : 'Reading your photo'}</h1></header>
     <div class="finder"><video playsinline muted></video><div class="marks"></div>
       <div class="wait">${loadBar('detector', scan.live ? 'Getting the card reader' : 'Reading the cards')}</div></div>
-    <p class="hint">${hint}</p>
-    <p class="hint saved" role="status" hidden></p>
+    ${scan.live ? '<p class="hint">Fan the cards so every corner shows, and fill the picture.</p>' : ''}
     <div class="found" aria-live="polite"></div>
     <div class="actions sticky">
-      <button class="primary" data-act="scan-use" disabled>Looking for cards</button>
-      ${scan.live ? `<button class="quiet" data-act="scan-clear">Start over</button>${photoButton(scan.purpose, 'Use a photo', 'quiet')}`
-        : photoButton(scan.purpose, 'Take another', 'quiet', liveCamera ? '' : 'capture="environment"')}
+      ${scan.live ? '<button class="primary" data-act="scan-use" disabled>Looking for cards</button><button class="quiet" data-act="scan-clear">Start over</button>' : ''}
+      ${photoButton(scan.live ? 'Use a photo' : 'Take another', 'quiet', scan.purpose)}
     </div>`;
 }
 
@@ -274,6 +308,9 @@ function render() {
 
 // ---- Best move ------------------------------------------------------------------
 
+/** The best move as the glasses show it, with what it beats so a misread stands out. */
+const alertText = () => glasses.message(advice.ranked, derive(state).toBeat, state.unsure);
+
 async function advise() {
   const view = derive(state);
   if (view.winner || view.turn !== view.role) return;
@@ -284,7 +321,7 @@ async function advise() {
     const ranked = await ask('rate', { view });
     if (advice.key !== key) return; // an undo or a new game overtook this answer
     advice.ranked = ranked;
-    notify(glasses.message(ranked));
+    notify(alertText());
   } catch (error) {
     if (advice.key !== key) return;
     advice.error = `Couldn’t work out a move. ${error.message}`;
@@ -303,14 +340,20 @@ async function notify(message) {
   if (!scan) render();
 }
 
-function play(cards, codes = []) {
+/** Moves the game on, keeping the version before it for undo. */
+function advance(change) {
+  const { history, codes, known } = state;
+  state = { ...state, games: null, unsure: false, past: [...state.past, { history, codes, known }].slice(-60), ...change };
+}
+
+function play(cards) {
   const view = derive(state);
   const problem = problemWith(view, cards);
   if (problem) { note = problem; render(); return; }
   if (view.turn === view.role) glasses.clear().catch(() => {});
-  state.history = [...state.history, sorted(cards)];
-  state.seen = [...new Set([...state.seen, ...codes])];
+  advance({ history: [...state.history, sorted(cards)] });
   resetEntry();
+  if (guesses.length) tray = [...guesses.shift()];
   save();
   render();
   scrollTo(0, 0);
@@ -318,17 +361,36 @@ function play(cards, codes = []) {
 
 function resetEntry() {
   tray = [];
-  trayCodes = [];
   choosing = false;
   note = '';
 }
 
+/** Starts play with the hand in the tray. */
+function startGame() {
+  const player = { role: state.role, hand: sorted(tray) };
+  const start = readOpening(player, opening);
+  const table = opening.map((c) => c.code);
+  state = {
+    ...FRESH, ...player, screen: 'play', codes: trayCodes, known: [...new Set(table)],
+    history: start?.history ?? [], games: start?.games ?? null, unsure: start?.unsure ?? false,
+  };
+  advice = { key: null };
+  delivery = null;
+  guesses = [];
+  resetEntry();
+  save();
+  keepAwake();
+  render();
+  scrollTo(0, 0);
+  ask('load', { name: state.role }).catch(() => {}); // ready before my first turn; advise() reports failures
+}
+
 // ---- Scanning ---------------------------------------------------------------------
 
-async function startScan(purpose) {
-  const current = { purpose, tally: null, stop: () => {}, live: true, open: true };
+/** Reads my hand from the live camera, frame by frame. */
+async function startScan() {
+  const current = { purpose: 'turn', tally: new Tally(), stop: () => {}, live: true, open: true };
   scan = current;
-  clearTally();
   render();
   const video = app.querySelector('video');
   try {
@@ -358,10 +420,6 @@ async function startScan(purpose) {
   }
 }
 
-function clearTally(needed = 2) {
-  scan.tally = new Tally({ ignore: scan.purpose === 'table' ? state.seen : [], needed });
-}
-
 function endScan() {
   scan.open = false;
   scan.stop();
@@ -371,102 +429,175 @@ function endScan() {
 function showScanProblem(error) {
   const wait = app.querySelector('.wait');
   wait.hidden = false;
-  wait.innerHTML = `<p class="problem" role="alert">Couldn’t read the cards. ${escape(error.message)}</p>`;
+  wait.innerHTML = `<p class="problem" role="alert">${escape(error.message)}</p>`;
+}
+
+function showMarks(corners) {
+  app.querySelector('.marks').innerHTML = corners.map((c) =>
+    `<i style="left:${c.x * 100}%;top:${c.y * 100}%;width:${c.w * 100}%;height:${c.h * 100}%"></i>`).join('');
 }
 
 function showScan(corners) {
   app.querySelector('.wait').hidden = true;
-  app.querySelector('.marks').innerHTML = corners.map((c) => {
-    const style = `left:${c.x * 100}%;top:${c.y * 100}%;width:${c.w * 100}%;height:${c.h * 100}%`;
-    return `<i class="${scan.tally.ignore.has(c.code) ? 'known' : ''}" style="${style}"></i>`;
-  }).join('');
+  showMarks(corners);
   const { cards } = scan.tally;
   app.querySelector('.found').innerHTML = cards.map((c) => cardFace(c)).join('');
   const button = app.querySelector('[data-act="scan-use"]');
   button.disabled = cards.length === 0;
-  const need = scan.purpose === 'hand' ? ` of ${handSize(state.role)}` : '';
-  button.textContent = cards.length ? `Use ${cards.length}${need} cards` : 'Looking for cards';
+  button.textContent = cards.length ? `Use ${cards.length} of ${handSize(state.role)} cards` : 'Looking for cards';
 }
 
+/**
+ * Reads a photo and goes straight on to the next move. `retake` replaces the last
+ * photo instead of adding a turn.
+ */
 async function readPhoto(file, purpose) {
   if (scan) endScan(); // stops the live camera: the photo is the only source now
-  else if (purpose === 'hand') resetEntry();
-  const current = { purpose, tally: null, stop: () => {}, live: false, open: true };
+  const current = { purpose, stop: () => {}, live: false, open: true };
   scan = current;
-  clearTally(1);
+  note = '';
   render();
-  if (computer.linked) {
-    computer.savePicture(file, purpose).then(() => 'Saved on your computer.', (error) => `Not saved on your computer. ${error.message}`)
-      .then((text) => {
-        const line = scan === current && app.querySelector('.saved');
-        if (line) { line.textContent = text; line.hidden = false; }
-      });
-  }
   try {
-    const image = await wholePicture(file);
+    const { image, picture } = await wholePicture(file);
     const preview = document.createElement('canvas');
     preview.width = image.width;
     preview.height = image.height;
     preview.getContext('2d').drawImage(image, 0, 0);
     if (scan !== current) return;
     app.querySelector('video').replaceWith(preview);
-    const corners = await ask('read', { image, photo: true }, [image]);
+    let corners = null;
+    if (computer.linked) {
+      corners = await computer.readPicture(file).catch((error) => {
+        note = `That photo wasn’t saved on your computer. ${error.message}`;
+        return null;
+      });
+      if (scan !== current) return;
+      if (!corners) app.querySelector('.wait').insertAdjacentHTML('beforeend', '<p class="hint">Your phone is reading this one, which is slower. Keep the page with the QR code open on your computer.</p>');
+    }
+    corners ??= await ask('read', { image, picture }, [image]);
     if (scan !== current) return;
-    current.tally.add(corners);
-    showScan(corners);
-    if (!current.tally.cards.length) showScanProblem(new Error('No new cards found. Get closer, with the corners in view.'));
+    showMarks(corners);
+    if (!corners.length) throw new Error('No cards found. Get closer, with the corners in view.');
+    state.screen === 'play' ? usePhoto(corners, purpose) : useHand(corners);
   } catch (error) {
-    if (scan === current) showScanProblem(error);
+    if (scan !== current) return;
+    showScanProblem(error);
+    if (state.screen === 'play') notify({ title: 'TAKE ANOTHER PHOTO', body: error.message });
   }
 }
 
-function useScan() {
-  const { purpose, tally } = scan;
-  const { cards, codes } = tally;
+/** The first photo. All later advice rests on this hand, so it gets one check by eye. */
+function useHand(corners) {
+  const { hand, codes, table } = readHand(state.role, corners);
   endScan();
-  if (purpose === 'hand') {
-    tray = cards;
-    trayCodes = codes;
-    state.screen = 'hand';
-  } else {
-    // Never offer more of a rank than can still be out there.
-    const room = count(derive(state).unseen);
-    tray = [];
-    for (const card of cards) if ((count(tray).get(card) ?? 0) < (room.get(card) ?? 0)) tray.push(card);
-    trayCodes = codes;
+  resetEntry();
+  tray = hand;
+  trayCodes = codes;
+  opening = table;
+  const need = handSize(state.role);
+  state.screen = 'hand';
+  if (hand.length < need) note = `The photo shows ${hand.length} of your ${need} cards. Add the rest below, or take another.`;
+  if (hand.length > need) note = `The photo shows ${hand.length} cards, but you should have ${need}. Take out the wrong ones.`;
+  render();
+}
+
+/** Every later photo: works out the round since my last turn. */
+function usePhoto(corners, purpose) {
+  const base = purpose === 'retake' && state.past.length
+    ? { ...state, ...state.past.at(-1), games: null, past: state.past.slice(0, -1) } : state;
+  // If some plays were entered by hand, start from my last turn all the same.
+  let turn = base.history.length;
+  while (turn > 0 && SEATS[turn % 3] !== base.role) turn--;
+  const atMyTurn = turn === base.history.length;
+  const mine = SEATS[turn % 3] === base.role;
+  if (!mine) { // the photo of my hand didn't show what was played before me
+    const table = corners.filter((c) => !base.codes.includes(c.code));
+    const start = readOpening({ role: base.role, hand: base.hand }, table);
+    if (!start) throw new Error('Can’t see what was played before you. Get those cards in the picture too, or enter them by hand.');
+    showRound(base, { ...start, codes: base.codes, known: [...new Set(table.map((c) => c.code))] });
+    return;
   }
+  const advised = atMyTurn ? (purpose === 'retake' ? state.history[turn] : advice.ranked?.[0].cards) : base.history[turn];
+  const read = readTurn({ role: base.role, hand: base.hand }, {
+    games: (atMyTurn && base.games) || [{ history: base.history.slice(0, turn), cost: 0 }],
+    codes: base.codes,
+    known: base.known,
+    advised: advised ?? [],
+  }, corners);
+  if (!read) throw new Error('This photo doesn’t fit the game so far. Take another, or cancel and enter the plays by hand.');
+  if (read.same && atMyTurn) {
+    endScan();
+    note = 'Nothing has changed since your last photo, so it’s still the same turn.';
+    if (purpose !== 'retake') notify(alertText());
+    render();
+    return;
+  }
+  showRound(base, read);
+}
+
+/** Moves on to my turn with what a photo showed. */
+function showRound(base, { history, games, codes, known, unsure }) {
+  const unsaved = note;
+  endScan();
+  resetEntry();
+  note = unsaved;
+  guesses = [];
+  state = base;
+  advance({ history, games, codes, known, unsure });
+  save();
+  render();
+  scrollTo(0, 0);
+}
+
+function useScan() {
+  const { cards, codes } = scan.tally;
+  endScan();
+  resetEntry();
+  tray = cards;
+  trayCodes = codes;
+  opening = [];
+  state.screen = 'hand';
   render();
 }
 
 // ---- Buttons ------------------------------------------------------------------------
 
 const actions = {
-  'scan-hand': () => { resetEntry(); startScan('hand'); },
-  'type-hand': () => { resetEntry(); state.screen = 'hand'; render(); },
-  'scan-table': () => { note = ''; startScan('table'); },
+  'scan-hand': startScan,
+  'type-hand': () => { resetEntry(); trayCodes = []; opening = []; state.screen = 'hand'; render(); },
   'scan-use': useScan,
   'scan-cancel': () => { endScan(); render(); },
-  'scan-clear': () => { clearTally(scan.tally.needed); showScan([]); },
+  'scan-clear': () => { scan.tally = new Tally(); showScan([]); },
   home: () => { resetEntry(); state.screen = 'setup'; render(); },
   add: ({ card }) => { tray.push(Number(card)); note = ''; render(); },
   drop: ({ card }) => { tray = subtract(tray, [Number(card)]); note = ''; render(); },
-  start: () => {
-    state = { ...state, screen: 'play', hand: sorted(tray), history: [], seen: trayCodes };
-    advice = { key: null };
-    delivery = null;
-    resetEntry();
-    save();
-    keepAwake();
-    render();
-    ask('load', { name: state.role }).catch(() => {}); // ready before my first turn; advise() reports failures
-  },
+  start: startGame,
   take: ({ index }) => play(advice.ranked[index].cards),
   choose: () => { choosing = true; render(); },
-  unchoose: () => { resetEntry(); render(); },
-  enter: () => play(tray, trayCodes),
+  unchoose: () => { resetEntry(); guesses = []; render(); },
+  swap: () => { advance({ history: swapped() }); resetEntry(); save(); render(); },
+  /** Steps back to my last turn and goes through the round by hand, starting from what the photo said. */
+  fix: () => {
+    let turn = state.history.length - 1;
+    while (turn > 0 && SEATS[turn % 3] !== state.role) turn--;
+    const plays = state.history.slice(turn);
+    advance({ history: state.history.slice(0, turn) });
+    resetEntry();
+    [tray, ...guesses] = [[...plays[0]], ...plays.slice(1)];
+    choosing = SEATS[turn % 3] === state.role;
+    render();
+    scrollTo(0, 0);
+  },
+  enter: () => play(tray),
   pass: () => play([]),
   retry: () => { advice = { key: null }; render(); },
-  undo: () => { state.history = state.history.slice(0, -1); resetEntry(); save(); render(); },
+  undo: () => {
+    state = { ...state, games: null, unsure: false, ...state.past.at(-1), past: state.past.slice(0, -1) };
+    guesses = [];
+    resetEntry();
+    save();
+    render();
+  },
   'new-game': () => {
     if (!derive(state).winner && state.history.length && !confirm('Drop this game and start a new one?')) return;
     glasses.clear().catch(() => {});
@@ -479,11 +610,11 @@ const actions = {
     note = '';
     try { await glasses.turnOn(); } catch (error) { note = error.message; }
     render();
-    if (advice.ranked && state.screen === 'play') notify(glasses.message(advice.ranked));
+    if (advice.ranked && state.screen === 'play') notify(alertText());
   },
   'unlink-glasses': () => { glasses.turnOff(); delivery = null; render(); },
-  'test-glasses': () => { notify({ title: 'PLAY 7 7 7 + 4', body: 'Win 72% · or 5 5 (68%)' }); render(); },
-  resend: () => { notify(glasses.message(advice.ranked)); render(); },
+  'test-glasses': () => { notify({ title: 'PLAY 7 7 7 + 4', body: 'Beats 5 5 5 + 3 · win 72%' }); render(); },
+  resend: () => { notify(alertText()); render(); },
 };
 
 app.addEventListener('click', (event) => {

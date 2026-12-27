@@ -27,12 +27,6 @@ test('a card seen in only one frame is not trusted', () => {
   assert.deepEqual(tally.cards, [13]);
 });
 
-test('cards already accounted for are ignored', () => {
-  const tally = new Tally({ ignore: ['KH'], needed: 1 });
-  tally.add([corner('KH', 0.1), corner('9D', 0.3)]);
-  assert.deepEqual(tally.cards, [9]);
-});
-
 test('zooms in on cards that fill only part of the picture', () => {
   const small = (code, x) => ({ ...corner(code, x), w: 0.01, h: 0.02 });
   const area = closeUp([small('3C', 0.4), small('KH', 0.6)]);

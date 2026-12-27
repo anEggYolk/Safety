@@ -10,12 +10,14 @@ import * as computer from './computer.js';
 
 const LINKED_KEY = 'landlord-coach-glasses';
 
-export function message(ranked) {
+/** The move, what it has to beat (so a misread photo stands out), and the runner-up. */
+export function message(ranked, toBeat = [], unsure = false) {
   const [best, next] = ranked;
   const percent = (m) => `${Math.round(m.win * 100)}%`;
   const title = best.cards.length ? `PLAY ${describe(best.cards)}` : 'PASS';
-  const parts = [`Win ${percent(best)}`];
-  if (next) parts.push(`or ${describe(next.cards)} (${percent(next)})`);
+  const parts = [toBeat.length ? `${best.cards.length ? 'Beats' : 'On'} ${describe(toBeat)}` : 'You lead', `win ${percent(best)}`];
+  if (unsure) parts.unshift('Check phone');
+  else if (next) parts.push(`or ${describe(next.cards)} (${percent(next)})`);
   return { title, body: parts.join(' · ') };
 }
 

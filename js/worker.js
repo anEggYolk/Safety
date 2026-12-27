@@ -3,7 +3,7 @@ import * as ort from '../vendor/ort/ort.wasm.min.mjs';
 import { fetchModel } from './models.js';
 import { legalMoves } from './rules.js';
 import { encode } from './features.js';
-import { SIZE, closeUp, toInput, toCorners } from './vision.js';
+import { SIZE, closeUp, group, merge, tilesFor, toCorners, toInput, uncut, within } from './vision.js';
 
 ort.env.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href;
 // Threads need cross-origin isolation, which sw.js switches on after the first load.
@@ -50,16 +50,22 @@ async function zoom(image, corners, tries) {
 const handlers = {
   load: async ({ name }) => { await session(name); },
 
-  /** A photo also gets searched piece by piece when the first look finds nothing. */
-  async read({ image, photo = false }) {
+  /**
+   * Finds the cards in a camera frame, or in a photo if `picture` says which part of
+   * the square holds it. Photos are searched piece by piece as well, then each group
+   * of cards gets a closer look.
+   */
+  async read({ image, picture = null }) {
     let corners = await look(image, { x: 0, y: 0, side: 1 });
-    if (photo && !corners.length) {
-      for (const [x, y] of [[0, 0], [0.4, 0], [0, 0.4], [0.4, 0.4]]) {
-        const found = await look(image, { x, y, side: 0.6 });
-        if (found.length > corners.length) corners = found;
-      }
+    if (!picture) corners = await zoom(image, corners, 1);
+    else {
+      const looks = [corners];
+      for (const tile of tilesFor(corners, picture)) looks.push(uncut(await look(image, tile), tile));
+      const rows = group(merge(...looks), (a, b) => within(4, a, b)).sort((a, b) => b.length - a.length);
+      const read = [];
+      for (const row of rows.slice(0, 5)) read.push(await zoom(image, row, 1));
+      corners = merge(...read, ...rows.slice(5));
     }
-    corners = await zoom(image, corners, photo ? 3 : 1);
     image.close();
     return corners;
   },

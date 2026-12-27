@@ -2,7 +2,7 @@
 // use several CPU cores for the models (GitHub Pages can't set headers itself).
 const CACHE = 'app-v1';
 const FILES = ['./', 'style.css', 'models.json', 'manifest.webmanifest', 'js/app.js', 'js/camera.js', 'js/computer.js', 'js/features.js', 'js/game.js',
-  'js/glasses.js', 'js/models.js', 'js/rules.js', 'js/vision.js', 'js/worker.js', 'fonts/besley.woff2',
+  'js/glasses.js', 'js/models.js', 'js/rules.js', 'js/turn.js', 'js/vision.js', 'js/worker.js', 'fonts/besley.woff2',
   'fonts/hanken-grotesk.woff2', 'icons/icon-192.png', 'vendor/ort/ort.wasm.min.mjs',
   'vendor/ort/ort-wasm-simd-threaded.mjs', 'vendor/ort/ort-wasm-simd-threaded.wasm'];
 

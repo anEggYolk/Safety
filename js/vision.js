@@ -65,6 +65,46 @@ export function closeUp(corners) {
   return { x: place(left, right), y: place(top, bottom), side };
 }
 
+const TILE = 0.4;
+
+/**
+ * Squares to search for cards on the table, which are further away than my hand
+ * and too small to read in the whole picture. `picture` is the part of the square
+ * that holds the photo. Squares that mostly show my hand are left out.
+ */
+export function tilesFor(corners, picture) {
+  const spread = (from, length) => {
+    const steps = Math.max(0, Math.ceil((length - TILE) / (TILE * 0.8)));
+    return Array.from({ length: steps + 1 }, (_, i) => from + (steps ? (i * (length - TILE)) / steps : (length - TILE) / 2));
+  };
+  const [hand = []] = group(corners, (a, b) => within(2.5, a, b)).sort((a, b) => b.length - a.length);
+  const size = Math.max(0, ...hand.map((c) => c.h)); // a card is about seven corners tall
+  const box = hand.length > 5 && {
+    x: Math.min(...hand.map((c) => c.x)), y: Math.min(...hand.map((c) => c.y)),
+    right: Math.max(...hand.map((c) => c.x + c.w)), bottom: Math.max(...hand.map((c) => c.y)) + size * 7,
+  };
+  const shared = (x, y) => (box
+    ? Math.max(0, Math.min(x + TILE, box.right) - Math.max(x, box.x)) * Math.max(0, Math.min(y + TILE, box.bottom) - Math.max(y, box.y)) : 0);
+  return spread(picture.y, picture.h).flatMap((y) => spread(picture.x, picture.w).map((x) => ({ x, y, side: TILE })))
+    .filter(({ x, y }) => shared(x, y) < 0.7 * TILE * TILE);
+}
+
+/** Drops corners cut off by the edge of a close look, which are easily misread. */
+export function uncut(corners, { x, y, side }) {
+  const margin = side * 0.006;
+  const inside = (from, size, start) => (start <= 0.001 || from > start + margin) && (start + side >= 0.999 || from + size < start + side - margin);
+  return corners.filter((c) => inside(c.x, c.w, x) && inside(c.y, c.h, y));
+}
+
+/** Joins several looks at one picture, keeping the surest reading of each corner. */
+export function merge(...looks) {
+  const kept = [];
+  for (const corner of looks.flat().sort((a, b) => b.score - a.score)) {
+    if (kept.every((k) => !within(0.45, k, corner))) kept.push(corner);
+  }
+  return kept;
+}
+
 /**
  * How many cards of each rank one picture shows. Ranks are read far more
  * reliably than suits, so two cards can come back with the same code. Corners of
@@ -96,37 +136,37 @@ export function countRanks(corners) {
 }
 
 /** Whether two corners are closer than `times` the size of the bigger one. */
-const within = (times, a, b) => Math.hypot(a.x - b.x, a.y - b.y) < times * Math.max(a.w, a.h, b.w, b.h);
+export const within = (times, a, b) => Math.hypot(a.x - b.x, a.y - b.y) < times * Math.max(a.w, a.h, b.w, b.h);
 
-function largestCluster(boxes) {
-  const left = new Set(boxes);
-  let largest = 0;
-  for (const start of boxes) {
+/** Splits corners into groups, joining any two that `linked` says belong together. */
+export function group(corners, linked) {
+  const left = new Set(corners);
+  const groups = [];
+  for (const start of corners) {
     if (!left.delete(start)) continue;
-    const cluster = [start];
-    for (const box of cluster) for (const other of left) if (within(2, box, other)) { left.delete(other); cluster.push(other); }
-    largest = Math.max(largest, cluster.length);
+    const members = [start];
+    for (const member of members) for (const other of left) if (linked(member, other)) { left.delete(other); members.push(other); }
+    groups.push(members);
   }
-  return largest;
+  return groups;
 }
+
+const largestCluster = (boxes) => Math.max(...group(boxes, (a, b) => within(2, a, b)).map((g) => g.length));
 
 /**
  * Adds up what several camera frames saw. A card counts once two frames agree,
  * which drops one-frame misreads and lets glare on one corner clear in the next.
- * `ignore` lists exact cards already accounted for, such as old plays on the table.
  */
 export class Tally {
-  constructor({ ignore = [], needed = 2 } = {}) {
-    this.ignore = new Set(ignore);
+  constructor({ needed = 2 } = {}) {
     this.needed = needed;
     this.frames = [];
     this.codeVotes = new Map();
   }
 
   add(corners) {
-    const fresh = corners.filter((c) => !this.ignore.has(c.code));
-    this.frames.push(countRanks(fresh));
-    for (const code of new Set(fresh.map((c) => c.code))) this.codeVotes.set(code, (this.codeVotes.get(code) ?? 0) + 1);
+    this.frames.push(countRanks(corners));
+    for (const code of new Set(corners.map((c) => c.code))) this.codeVotes.set(code, (this.codeVotes.get(code) ?? 0) + 1);
   }
 
   get codes() {

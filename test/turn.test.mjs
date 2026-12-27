@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { derive } from '../js/game.js';
-import { readHand, readOpening, readTurn } from '../js/turn.js';
+import { codesFor, readHand, readOpening, readTurn } from '../js/turn.js';
 
 // Cards side by side, overlapping, as the reader reports them.
 const row = (codes, x, y, h = 0.03) => codes.split(' ').filter(Boolean)
@@ -79,4 +79,15 @@ test('with only a winning move left, a photo is the same turn or nothing', () =>
   const state = { games: [{ history, cost: 0 }], codes: ['2S'], known: ['4D'], advised: [17] };
   assert.equal(readTurn(player, state, photo('2S', '4D')).same, true);
   assert.equal(readTurn(player, state, photo('', '9D')), null);
+});
+
+test('a card I took out of my hand can still be played by someone else', () => {
+  assert.deepEqual(codesFor([9, 11, 30], ['9C', 'JD', 'JS']), ['9C', 'JD']);
+  assert.deepEqual(codesFor([9], ['JS', '9C']), ['9C']);
+});
+
+test('one card too many does not spoil two big plays', () => {
+  const last = { role: 'landlord_up', hand: [3, 3, 4, 4, 4, 5, 8, 9, 10, 10, 11, 12, 14, 14, 14, 20, 30] };
+  const table = photo('', '5H 6H 7H 8C 9S 10H JH QC KS KH', '6S 7D 8H 9C 10D JS QH KC AH');
+  assert.deepEqual(readOpening(last, table).history, [[5, 6, 7, 8, 9, 10, 11, 12, 13], [6, 7, 8, 9, 10, 11, 12, 13, 14]]);
 });

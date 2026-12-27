@@ -96,11 +96,16 @@ export function uncut(corners, { x, y, side }) {
   return corners.filter((c) => inside(c.x, c.w, x) && inside(c.y, c.h, y));
 }
 
-/** Joins several looks at one picture, keeping the surest reading of each corner. */
+/**
+ * Joins several looks at one picture, keeping the surest reading of each corner. A
+ * faint one that overlaps a firm one of the same rank is that corner seen twice.
+ */
 export function merge(...looks) {
   const kept = [];
   for (const corner of looks.flat().sort((a, b) => b.score - a.score)) {
-    if (kept.every((k) => !within(0.45, k, corner))) kept.push(corner);
+    const twice = (k) => within(0.45, k, corner)
+      || (corner.score < 0.5 && cardOf(k.code) === cardOf(corner.code) && overlap(k, corner) > 0.1);
+    if (!kept.some(twice)) kept.push(corner);
   }
   return kept;
 }

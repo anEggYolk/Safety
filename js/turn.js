@@ -30,7 +30,8 @@ const SURE = 2; // above this, ask for a check
 
 const list = (ranks) => sorted([...ranks].flatMap(([card, copies]) => Array(copies).fill(card)));
 const cardsIn = (corners) => list(countRanks(corners));
-const codesIn = (corners) => [...new Set(corners.map((c) => c.code))];
+/** Exact cards, surest reading first. */
+const codesIn = (corners) => [...new Set([...corners].sort((a, b) => b.score - a.score).map((c) => c.code))];
 const seen = (cards) => cards.filter((c) => c < 20);
 
 /** Takes what it can of `cards` out of `from`, and ignores the rest. */
@@ -92,6 +93,9 @@ function stories(seats, table, extraJokers) {
     if (piles.length === 2) {
       const [a, b] = piles.map((pile) => (pile.includes(card) ? [...pile, card] : pile));
       out.push(...two(a, b, COST.missedCard), ...two(b, a, COST.missedCard));
+      for (const [c, d] of [[without(piles[0], [card]), piles[1]], [piles[0], without(piles[1], [card])]]) {
+        if (c.length + d.length < cards.length) out.push(...two(c, d, COST.dropCard), ...two(d, c, COST.dropCard));
+      }
     }
   }
   for (const joker of extraJokers) {
@@ -189,6 +193,19 @@ export function readHand(role, corners) {
   // The landlord plays first, so there is nothing to beat yet: it's all my hand.
   const mine = role === 'landlord' ? corners : hand;
   return { hand: cardsIn(mine), codes: codesIn(mine), table: role === 'landlord' ? [] : rest.flat() };
+}
+
+/**
+ * The exact cards that fit the hand I confirmed. Anything over was misread, such as
+ * the J of a joker, and someone else may hold that card.
+ */
+export function codesFor(hand, codes) {
+  const room = count(hand);
+  return codes.filter((code) => {
+    const left = room.get(cardOf(code)) ?? 0;
+    room.set(cardOf(code), left - 1);
+    return left > 0;
+  });
 }
 
 /** What was played before my first turn. Null if the table is empty or makes no sense. */

@@ -1,6 +1,6 @@
 import { RANKS, copiesOf, count, describe, label, sorted, subtract } from './rules.js';
 import { SEATS, derive, handSize, problemWith, problemWithHand } from './game.js';
-import { readHand, readOpening, readTurn } from './turn.js';
+import { codesFor, readHand, readOpening, readTurn } from './turn.js';
 import { Tally } from './vision.js';
 import { centreSquare, openCamera, wholePicture } from './camera.js';
 import * as computer from './computer.js';
@@ -371,7 +371,7 @@ function startGame() {
   const start = readOpening(player, opening);
   const table = opening.map((c) => c.code);
   state = {
-    ...FRESH, ...player, screen: 'play', codes: trayCodes, known: [...new Set(table)],
+    ...FRESH, ...player, screen: 'play', codes: codesFor(player.hand, trayCodes), known: [...new Set(table)],
     history: start?.history ?? [], games: start?.games ?? null, unsure: start?.unsure ?? false,
   };
   advice = { key: null };

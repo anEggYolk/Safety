@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Tally, closeUp, countRanks } from '../js/vision.js';
+import { Tally, closeUp, countRanks, merge } from '../js/vision.js';
 
 const corner = (code, x, y = 0.4) => ({ code, x, y, w: 0.03, h: 0.06, score: 0.8 });
 
@@ -39,4 +39,12 @@ test('a shaky suit on a far corner is the same card, not another one', () => {
   const [firm, shaky] = [corner('6S', 0.6, 0.1), { ...corner('6D', 0.2, 0.7), score: 0.4 }];
   assert.deepEqual([...countRanks([firm, shaky])], [[6, 1]]);
   assert.deepEqual([...countRanks([firm, { ...shaky, score: 0.7 }])], [[6, 2]]);
+});
+
+test('one corner seen twice is counted once, but a pair stays a pair', () => {
+  const firm = corner('KS', 0.3, 0.2);
+  const ghost = { ...corner('KH', 0.3 - firm.w * 0.5, 0.2 + firm.h * 0.4), score: 0.38 };
+  assert.deepEqual(merge([firm], [ghost]).map((c) => c.code), ['KS']);
+  const neighbour = { ...corner('KH', 0.3 + firm.w * 1.1, 0.2), score: 0.45 };
+  assert.equal(merge([firm, neighbour]).length, 2);
 });

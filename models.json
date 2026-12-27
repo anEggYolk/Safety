@@ -1,0 +1,22 @@
+{
+  "detector": {
+    "url": "https://huggingface.co/sroot/lgd-cards-gen3/resolve/b2e9e89cc0138a70fc3ac5661922f99b4e3ae135/model.onnx",
+    "bytes": 38233687,
+    "sha256": "8b767cdfed2c8e954a9134013ac3d2f2c53be048768d559675be01277a8a8fd1"
+  },
+  "landlord": {
+    "url": "https://huggingface.co/palemoky/douzero-baselines/resolve/57b3914046c2a0877016b8b8830fd07cf5b0ba08/models_onnx/douzero_WP/landlord.onnx",
+    "bytes": 5834135,
+    "sha256": "5ba2f1bb414483a3ecdf0d000159c1322b02e2d096e6d83be8a18765b56d6d32"
+  },
+  "landlord_down": {
+    "url": "https://huggingface.co/palemoky/douzero-baselines/resolve/57b3914046c2a0877016b8b8830fd07cf5b0ba08/models_onnx/douzero_WP/landlord_down.onnx",
+    "bytes": 6061463,
+    "sha256": "9b816457615f8007dd3a657dde1f78dac4fec7c3b0041f6f89321a1c6335cbd1"
+  },
+  "landlord_up": {
+    "url": "https://huggingface.co/palemoky/douzero-baselines/resolve/57b3914046c2a0877016b8b8830fd07cf5b0ba08/models_onnx/douzero_WP/landlord_up.onnx",
+    "bytes": 6061463,
+    "sha256": "244ec62a549a0141c6532dffd02bee7675621d095cb194362b47c8a923c95883"
+  }
+}

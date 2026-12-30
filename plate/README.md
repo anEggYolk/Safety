@@ -35,6 +35,14 @@ python3 plate/plate_cnn.py photo.png --corners 78,45 252,70 252,124 77,97 --form
 - Open `fakes.png` first. If the fake plates do not look like the real one, ignore the reading.
 - `--resume` continues from `cnn.pt` in the output folder.
 
+## guess.py
+
+Combines both readings into one ranked list of plates.
+
+```bash
+python3 plate/guess.py out/reading.json out/cnn_reading.json
+```
+
 ## Trusting the output
 
 Readings are leads, not identification. Neither tool can recover detail the pixels do not hold. Compare a reading with the measured accuracy printed beside it.
